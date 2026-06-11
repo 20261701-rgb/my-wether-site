@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>실시간 스마트 날씨 (No-Server)</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+</head>
+<body id="bg-container" class="transition-all duration-700 min-h-screen flex items-center justify-center bg-slate-800 text-white font-sans p-4">
+
+    <div class="bg-black/30 backdrop-blur-md p-8 rounded-3xl shadow-2xl max-w-md w-full border border-white/10 text-center">
+        <div id="loading" class="text-xl font-semibold animate-pulse">현재 위치 파악 및 날씨 정보를 불러오는 중...</div>
+
+        <div id="weather-content" class="hidden animate-fadeIn">
+            <h1 id="location" class="text-3xl font-bold mb-2">실시간 내 위치 날씨</h1>
+            <p id="description" class="text-lg text-white/80 capitalize mb-6">-</p>
+
+            <div class="flex justify-center items-baseline mb-6">
+                <span id="temp" class="text-7xl font-extrabold">0</span><span class="text-3xl font-medium">°C</span>
+            </div>
+
+            <div class="grid grid-cols-2 gap-4 my-6 text-sm">
+                <div class="bg-white/10 p-3 rounded-xl">
+                    <p class="text-white/60">체감 온도</p>
+                    <p id="feels-like" class="text-lg font-bold mt-1">0°C</p>
+                </div>
+                <div class="bg-white/10 p-3 rounded-xl">
+                    <p class="text-white/60">미세먼지 (US AQI)</p>
+                    <p id="aqi" class="text-lg font-bold mt-1">-</p>
+                </div>
+                <div class="bg-white/10 p-3 rounded-xl">
+                    <p class="text-white/60">습도</p>
+                    <p id="humidity" class="text-lg font-bold mt-1">0%</p>
+                </div>
+                <div class="bg-white/10 p-3 rounded-xl">
+                    <p class="text-white/60">풍속</p>
+                    <p id="wind" class="text-lg font-bold mt-1">0 m/s</p>
+                </div>
+            </div>
+
+            <div class="bg-yellow-400/20 border border-yellow-400/30 p-4 rounded-2xl text-left mt-6">
+                <h3 class="font-bold text-yellow-300 text-sm mb-1">👔 오늘의 추천 옷차림</h3>
+                <p id="clothing-advice" class="text-sm text-white/90">위치 파악 후 계산됩니다.</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const CACHE_DURATION = 15 * 60 * 1000; // 15분 캐싱 타임 아웃
+
+        // 1. Open-Meteo 기상 통계 코드(WMO Code) 한글화 파싱 함수
+        function parseWmoCode(code) {
+            if (code === 0) return { text: "맑음☀️", type: "Clear" };
+            if ([1, 2, 3].includes(code)) return { text: "구름 조금/흐림⛅", type: "Clouds" };
+            if ([45, 48].includes(code)) return { text: "안개 주의🌫️", type: "Clouds" };
+            if ([51, 53, 55, 61, 63, 65, 80, 81, 82].includes(code)) return { text: "비 내림🌧️", type: "Rain" };
+            if ([71, 73, 75, 77, 85, 86].includes(code)) return { text: "눈 내림❄️", type: "Snow" };
+            if ([95, 96, 99].includes(code)) return { text: "천둥번개 동반 폭우⛈️", type: "Rain" };
+            return { text: "흐림☁️", type: "Clouds" };
+        }
+
+        // 2. US AQI 대기질 인덱스 정제 함수
+        function getAqiText(aqi) {
+            if (aqi <= 50) return "좋음🟢";
+            if (aqi <= 100) return "보통🟡";
+            if (aqi <= 150) return "민감군 영향🟠";
+            if (aqi <= 200) return "나쁨🔴";
+            return "매우 나쁨💀";
+        }
+
+        // 3. 기온 데이터를 기반으로 최적의 옷차림 분석 추천 알고리즘
+        function getClothingAdvice(temp) {
+            if (temp >= 28) return "민소매, 반바지, 린넨 옷이 좋아요. 자외선 차단제 필수!";
+            if (temp >= 23) return "반팔, 얇은 셔츠, 반바지나 면바지를 추천해요.";
+            if (temp >= 20) return "블라우스, 긴팔 티셔츠, 슬랙스를 입기 좋은 날씨예요.";
+            if (temp >= 17) return "얇은 가디건이나 셔츠, 맨투맨, 청바지가 적당해요.";
+            if (temp >= 12) return "자켓, 가디건, 야상, 스타킹을 챙기세요.";
+            if (temp >= 9) return "트렌치코트, 간절기 패딩, 기모 바지가 필요해요.";
+            if (temp >= 5) return "코트, 가죽 자켓 등 두꺼운 아우터를 입으세요.";
+            return "패딩, 목도리, 장갑으로 무장하셔야 합니다! 아주 추워요.";
+        }
+
+        // 4. 기상 상태 타입에 따라 메인 비주얼 테마 그라데이션 자동 제어
+        function updateUITheme(type) {
+            const bg = document.getElementById('bg-container');
+            if (type === 'Clear') {
+                bg.className = "transition-all duration-700 min-h-screen flex items-center justify-center bg-gradient-to-br from-amber-400 to-orange-500 text-white p-4";
+            } else if (type === 'Rain') {
+                bg.className = "transition-all duration-700 min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-700 to-slate-900 text-white p-4";
+            } else if (type === 'Clouds') {
+                bg.className = "transition-all duration-700 min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-600 to-slate-500 text-white p-4";
+            } else if (type === 'Snow') {
+                bg.className = "transition-all duration-700 min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-300 to-indigo-400 text-white p-4";
+            }
+        }
+
+        // 5. DOM 제어 렌더링 함수
+        function renderWeather(data) {
+            const weatherInfo = parseWmoCode(data.weatherCode);
+
+            document.getElementById('description').innerText = weatherInfo.text;
+            document.getElementById('temp').innerText = data.temp;
+            document.getElementById('feels-like').innerText = `${data.feelsLike}°C`;
+            document.getElementById('humidity').innerText = `${data.humidity}%`;
+            document.getElementById('wind').innerText = `${data.windSpeed} m/s`;
+            document.getElementById('aqi').innerText = getAqiText(data.aqi);
+            document.getElementById('clothing-advice').innerText = getClothingAdvice(data.temp);
+
+            updateUITheme(weatherInfo.type);
+
+            document.getElementById('loading').classList.add('hidden');
+            document.getElementById('weather-content').classList.remove('hidden');
+        }
+
+        // 6. 브라우저 위치 정보 조회 및 핵심 비동기 패치 흐름 제어
+        if (navigator.geolocation) {
+            navigator.geolocation.getCurrentPosition(async (position) => {
+                const lat = position.coords.latitude.toFixed(4);
+                const lon = position.coords.longitude.toFixed(4);
+
+                const cacheKey = `weather_${lat}_${lon}`;
+                const cachedData = localStorage.getItem(cacheKey);
+                const cachedTime = localStorage.getItem(`${cacheKey}_time`);
+                const now = Date.now();
+
+                // 로컬 스토리지에 유효한 15분 캐시 데이터가 남아있는지 체크
+                if (cachedData && cachedTime && (now - cachedTime < CACHE_DURATION)) {
+                    console.log("브라우저 로컬 스토리지 캐시 데이터를 호출합니다.");
+                    renderWeather(JSON.parse(cachedData));
+                    return;
+                }
+
+                try {
+                    // 가입/인증키가 불필요한 Open-Meteo 기상 & 대기질 공개 API 비동기 체이닝 호출
+                    const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m`;
+                    const aqiUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}&current=us_aqi`;
+
+                    const [weatherRes, aqiRes] = await Promise.all([
+                        fetch(weatherUrl).then(res => res.json()),
+                        fetch(aqiUrl).then(res => res.json())
+                    ]);
+
+                    const mergedData = {
+                        temp: Math.round(weatherRes.current.temperature_2m),
+                        feelsLike: Math.round(weatherRes.current.apparent_temperature),
+                        humidity: weatherRes.current.relative_humidity_2m,
+                        windSpeed: weatherRes.current.wind_speed_10m,
+                        weatherCode: weatherRes.current.weather_code,
+                        aqi: aqiRes.current.us_aqi
+                    };
+
+                    // 신규 데이터를 로컬 스토리지 캐시에 세팅
+                    localStorage.setItem(cacheKey, JSON.stringify(mergedData));
+                    localStorage.setItem(`${cacheKey}_time`, now);
+
+                    console.log("네트워크를 통해 실시간 기상 API 데이터를 갱신했습니다.");
+                    renderWeather(mergedData);
+
+                } catch (error) {
+                    document.getElementById('loading').innerText = "공개 API에서 데이터를 파싱하는 중 오류가 발생했습니다.";
+                    console.error(error);
+                }
+            }, () => {
+                document.getElementById('loading').innerText = "실시간 동네 날씨 조회를 위해 '위치 정보 권한 허용'을 수락해 주세요.";
+            });
+        } else {
+            document.getElementById('loading').innerText = "이 브라우저는 현재 위치 식별 API(Geolocation)를 지원하지 않습니다.";
+        }
+    </script>
+</body>
+</html>
